@@ -1,0 +1,28 @@
+[package]
+name = "computer-usage-move-alert"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Nudge me to stand up when the computer has been idle (sitting) for too long."
+license = "MIT"
+
+[[bin]]
+name = "computer-usage-move-alert"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+env_logger = "0.11"
+log = "0.4"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+system-idle-time = "1"
+toml = "1"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

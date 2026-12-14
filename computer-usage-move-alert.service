@@ -1,0 +1,14 @@
+[Unit]
+Description=Nudge me to stand up when the computer has been idle (sitting) for too long
+# Only meaningful inside a graphical session.
+After=graphical-session.target
+
+[Service]
+Type=simple
+# `cargo install --path .` installs here; adjust if you put the binary elsewhere.
+ExecStart=%h/.cargo/bin/computer-usage-move-alert
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
