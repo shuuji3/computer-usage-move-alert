@@ -29,7 +29,7 @@ fn main() -> Result<()> {
 
     if args.iter().any(|arg| arg == "--test") {
         info!("sending test nudge");
-        nudger.send_test(cfg.behavior.idle_minutes)?;
+        nudger.send_test(cfg.behavior.active_minutes)?;
         return Ok(());
     }
 
@@ -42,11 +42,12 @@ fn main() -> Result<()> {
     }
 
     info!(
-        "starting: server={} topic={} idle={}m repeat={}m",
+        "starting: server={} topic={} active={}m repeat={}m break={}s",
         cfg.ntfy.server,
         cfg.ntfy.topic,
-        cfg.behavior.idle_minutes,
-        cfg.behavior.repeat_minutes
+        cfg.behavior.active_minutes,
+        cfg.behavior.repeat_minutes,
+        cfg.behavior.break_seconds
     );
 
     match detect_backend() {

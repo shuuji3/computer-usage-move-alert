@@ -3,14 +3,15 @@
 server = "https://ntfy.shuuji3.xyz"
 topic = "move-alert"
 # token = ""            # optional; also COMPUTER_USAGE_MOVE_ALERT_NTFY_TOKEN
-message = "🚶 Move! You've been sitting for {minutes} min."
+message = "🚶 You've been at the computer for {minutes} min — stand up and move!"
 title = "Move alert"
 # priority = "default"  # min | low | default | high | max
 
 # nudge behaviour
 [behavior]
-idle_minutes = 30       # first nudge after this much continuous no-input
-repeat_minutes = 5      # re-nudge every this many minutes while still idle
+active_minutes = 30     # first nudge after this much continuous computer use
+repeat_minutes = 5      # re-nudge every this many minutes while still using it
+break_seconds = 300     # idle this long counts as a break and resets the timer
 quiet_start = ""        # optional "HH:MM", e.g. "23:00"
 quiet_end = ""          # optional "HH:MM", e.g. "07:00"
 poll_seconds = 30       # poll interval for the X11/GNOME backends

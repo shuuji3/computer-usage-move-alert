@@ -34,10 +34,12 @@ pub struct Ntfy {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Behavior {
-    /// Minutes of continuous no-input before the first nudge.
-    pub idle_minutes: u64,
-    /// Minutes between later nudges while still idle. Must be > 0.
+    /// Minutes of continuous computer use before the first nudge.
+    pub active_minutes: u64,
+    /// Minutes between later nudges while still using the computer.
     pub repeat_minutes: u64,
+    /// Idle seconds that count as a real break (resets the usage timer).
+    pub break_seconds: u64,
     /// Start of quiet hours (`HH:MM`, local time). Empty disables quiet hours.
     pub quiet_start: String,
     /// End of quiet hours (`HH:MM`, local time). Empty disables quiet hours.
@@ -52,7 +54,8 @@ impl Default for Ntfy {
             server: "https://ntfy.sh".to_string(),
             topic: String::new(),
             token: None,
-            message: "🚶 Move! You've been sitting for {minutes} min.".to_string(),
+            message: "🚶 You've been at the computer for {minutes} min — stand up and move!"
+                .to_string(),
             title: Some("Move alert".to_string()),
             priority: None,
         }
@@ -62,8 +65,9 @@ impl Default for Ntfy {
 impl Default for Behavior {
     fn default() -> Self {
         Self {
-            idle_minutes: 30,
+            active_minutes: 30,
             repeat_minutes: 5,
+            break_seconds: 300,
             quiet_start: String::new(),
             quiet_end: String::new(),
             poll_seconds: 30,
@@ -112,11 +116,14 @@ impl Config {
         if self.ntfy.server.trim().is_empty() {
             bail!("ntfy.server is empty");
         }
-        if self.behavior.idle_minutes == 0 {
-            bail!("behavior.idle_minutes must be greater than 0");
+        if self.behavior.active_minutes == 0 {
+            bail!("behavior.active_minutes must be greater than 0");
         }
         if self.behavior.repeat_minutes == 0 {
             bail!("behavior.repeat_minutes must be greater than 0");
+        }
+        if self.behavior.break_seconds == 0 {
+            bail!("behavior.break_seconds must be greater than 0");
         }
         if self.behavior.poll_seconds == 0 {
             bail!("behavior.poll_seconds must be greater than 0");

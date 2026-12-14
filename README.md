@@ -1,36 +1,41 @@
 # computer-usage-move-alert
 
-A tiny resident daemon that watches whether this Linux machine has seen
-keyboard/mouse input, and pushes a "move!" notification to a self-hosted
-[ntfy](https://ntfy.sh) topic once the machine has been **idle (i.e. you have
-been sitting) for 30 continuous minutes**, then re-nudges every few minutes
-until you use it again.
+A tiny resident daemon that watches how long this Linux machine has been **in
+use** (keyboard/mouse input) and, after a configurable stretch of continuous
+use, pushes a "move!" notification to a self-hosted
+[ntfy](https://ntfy.sh) topic. It keeps nudging on an interval while you keep
+using the computer, and resets when you take a real break.
 
 The notification path is `daemon → ntfy → Android → Garmin watch` (the phone's
-normal notification mirroring takes care of the last hop).
+notification mirroring handles the last hop).
 
-## Why not just the Garmin move alert?
+## What it measures
 
-Garmin's built-in "move alert" is fixed at one hour and can't be changed. This
-gives you a configurable 30-minute (or whatever) threshold.
+**Continuous use, not idleness.** The idle timer returned by the OS is used only
+as a signal:
 
-## How "sitting" is detected
+- input is recent (idle shorter than `break_seconds`) → the computer is **in use**
+  → accumulate "used" time;
+- used time reaches `active_minutes` → send "move", then every `repeat_minutes`
+  while still in use;
+- no input for at least `break_seconds` (a real break) → reset the timer.
 
-There is no single portable "is a human using this computer" API on Linux, so the
-daemon uses two backends and picks the right one automatically:
+So a brief pause to read or think does not reset the count; only stepping away
+for `break_seconds` does.
 
-| Session | Idle source | Notes |
-|---|---|---|
-| X11 (any desktop) | XScreenSaver `ms_since_user_input` (via the `system-idle-time` crate) | |
-| GNOME on Wayland | Mutter `IdleMonitor.GetIdletime` (via `system-idle-time`) | |
-| KDE Plasma on Wayland | `ext-idle-notify-v1` Wayland protocol | KWin has no D-Bus idle counter; this is the only source |
+## How idle is read
 
-No root, no `input`-group membership, no reading of raw `/dev/input` — every
-backend talks to the already-running desktop/compositor as your user.
+Two backends, chosen automatically at startup:
 
-At startup the daemon probes for a D-Bus/X11 idle source; if none is present and
-it's on a Wayland session it switches to `ext-idle-notify` automatically. No
-migration to Kubuntu/Wayland breaks it.
+| Session | Idle source |
+|---|---|
+| X11 (any desktop) | XScreenSaver `ms_since_user_input` (via the `system-idle-time` crate) |
+| GNOME on Wayland | Mutter `IdleMonitor.GetIdletime` (via `system-idle-time`) |
+| KDE Plasma on Wayland | `ext-idle-notify-v1` (KWin has no D-Bus idle counter) |
+
+No root, no `input`-group membership, no raw `/dev/input`. Every backend talks
+to the already-running desktop/compositor as your user, so this also works after
+moving to Kubuntu/Wayland.
 
 ## Build & install
 
@@ -52,16 +57,17 @@ Copy `config.example.toml` to
 server  = "https://ntfy.shuuji3.xyz"
 topic   = "move-alert"
 # token = ""            # optional; also COMPUTER_USAGE_MOVE_ALERT_NTFY_TOKEN
-message = "🚶 Move! You've been sitting for {minutes} min."
+message = "🚶 You've been at the computer for {minutes} min — stand up and move!"
 title   = "Move alert"
 # priority = "default"  # min | low | default | high | max
 
 [behavior]
-idle_minutes   = 30     # first nudge after this much continuous no-input
-repeat_minutes = 5      # re-nudge every this many minutes while still idle
-quiet_start    = ""     # optional "HH:MM", e.g. "23:00"
-quiet_end      = ""     # optional "HH:MM", e.g. "07:00" (may wrap midnight)
-poll_seconds   = 30     # poll interval for X11/GNOME backends
+active_minutes = 30     # first nudge after this much continuous use
+repeat_minutes = 5      # re-nudge every this many minutes while still using it
+break_seconds = 300     # idle this long counts as a break and resets the timer
+quiet_start   = ""      # optional "HH:MM", e.g. "23:00"
+quiet_end     = ""      # optional "HH:MM", e.g. "07:00" (may wrap midnight)
+poll_seconds  = 30      # poll interval for X11/GNOME backends
 ```
 
 Environment overrides (handy for secrets):
@@ -88,10 +94,10 @@ computer-usage-move-alert --debug=10       # use a 10s window instead
 computer-usage-move-alert
 ```
 
-`--debug` runs continuously and, once every `window` seconds (default 5), prints a
-one-line summary of that most-recent window: whether input was seen, the current live
-idle duration, and whether it is `ACTIVE` (with time to the next nudge) or `SITTING`
-(with how many nudges would have fired). It never publishes anything.
+`--debug` runs continuously and, once every `window` seconds (default 5), prints
+a one-line summary of that most-recent window: whether input was seen, the
+current live idle, and the usage state (`using 12m03s, next nudge in 17m57s`, or
+`BREAK`). It never publishes anything.
 
 As a `systemd --user` service:
 
@@ -112,12 +118,10 @@ systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_SESSI
 
 ## Behaviour details
 
-- Idle is measured as *continuous time without input*. Touching the keyboard or
-  mouse resets the timer.
-- The first nudge fires at `idle_minutes`. While still idle, further nudges fire
-  every `repeat_minutes` (so 30, 35, 40, … minutes).
-- During quiet hours nudges are suppressed but the sit timer still runs; normal
-  nudging resumes afterwards.
+- Tracks **continuous use**, resets after `break_seconds` of no input.
+- First nudge at `active_minutes`; while still in use, repeat every
+  `repeat_minutes` (e.g. 30, 35, 40 … minutes).
+- During quiet hours nudges are suppressed but the usage timer keeps running.
 - Nothing is written to disk while running; state is kept in memory.
 
 ## License

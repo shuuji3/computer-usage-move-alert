@@ -1,6 +1,6 @@
 //! ntfy publishing and the shared nudge decision logic.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use log::{info, warn};
@@ -43,24 +43,24 @@ impl Nudger {
         in_quiet_hours(self.quiet)
     }
 
-    /// Send one nudge. Respects quiet hours. `idle_minutes` is used for the
+    /// Send one nudge. Respects quiet hours. `minutes` is the continuous-use time
     /// `{minutes}` placeholder and is a lower bound in event-driven mode.
-    pub fn send(&self, idle_minutes: u64) -> Result<()> {
-        self.send_inner(idle_minutes, false)
+    pub fn send(&self, minutes: u64) -> Result<()> {
+        self.send_inner(minutes, false)
     }
 
     /// Send a nudge, ignoring quiet hours (used by `--test`).
-    pub fn send_test(&self, idle_minutes: u64) -> Result<()> {
-        self.send_inner(idle_minutes, true)
+    pub fn send_test(&self, minutes: u64) -> Result<()> {
+        self.send_inner(minutes, true)
     }
 
-    fn send_inner(&self, idle_minutes: u64, force: bool) -> Result<()> {
+    fn send_inner(&self, minutes: u64, force: bool) -> Result<()> {
         if !force && self.is_quiet() {
-            info!("quiet hours: suppressing nudge ({idle_minutes} min idle)");
+            info!("quiet hours: suppressing nudge ({minutes} min in use)");
             return Ok(());
         }
         let url = format!("{}/{}", self.server, self.topic);
-        let body = self.message.replace("{minutes}", &idle_minutes.to_string());
+        let body = self.message.replace("{minutes}", &minutes.to_string());
         let mut req = self.client.post(&url).body(body);
         if let Some(title) = &self.title {
             req = req.header("Title", title);
@@ -74,7 +74,7 @@ impl Nudger {
         let resp = req.send().with_context(|| format!("POST {url} failed"))?;
         let status = resp.status();
         if status.is_success() {
-            info!("sent nudge ({idle_minutes} min idle) -> {status}");
+            info!("sent nudge ({minutes} min in use) -> {status}");
             Ok(())
         } else {
             let body = resp.text().unwrap_or_default();
@@ -84,82 +84,134 @@ impl Nudger {
     }
 }
 
-/// State machine for polling backends: decides which nudge indices are due at
-/// a given continuous idle duration.
-pub struct PollState {
-    idle_secs: u64,
+/// A snapshot of the current usage state.
+pub struct Observation {
+    /// True when the user has been idle long enough to count as a break.
+    pub on_break: bool,
+    /// Continuous seconds the computer has been in use in the current session.
+    pub used_secs: u64,
+    /// How many nudges would be due at this point.
+    pub due: u64,
+    /// Seconds until the next nudge (if currently using).
+    pub next_nudge_secs: Option<u64>,
+}
+
+/// Tracks continuous computer *use* and decides when to nudge.
+///
+/// A "session" starts when input is present and continues while the user keeps
+/// using the computer. Going idle for at least `break_secs` ends the session
+/// (a real break), resetting the timer.
+pub struct UsageState {
+    active_secs: u64,
     repeat_secs: u64,
+    break_secs: u64,
+    session_start: Option<Instant>,
     sent: u64,
 }
 
-impl PollState {
-    pub fn new(idle_minutes: u64, repeat_minutes: u64) -> Self {
+impl UsageState {
+    pub fn new(active_minutes: u64, repeat_minutes: u64, break_secs: u64) -> Self {
         Self {
-            idle_secs: idle_minutes * 60,
+            active_secs: active_minutes * 60,
             repeat_secs: repeat_minutes * 60,
+            break_secs,
+            session_start: None,
             sent: 0,
         }
     }
 
-    /// Feed the current continuous idle duration and return the idle-minute
-    /// values that are due for a nudge now (usually zero or one entry).
-    pub fn poll(&mut self, idle: Duration) -> Vec<u64> {
+    /// Update session tracking from a sample of the current idle time.
+    pub fn observe(&mut self, idle: Duration, now: Instant) -> Observation {
         let idle_secs = idle.as_secs();
-        if idle_secs < self.idle_secs {
-            // Room for activity again.
-            if self.sent > 0 {
-                info!("activity resumed after {} nudge(s)", self.sent);
+        if idle_secs >= self.break_secs {
+            if self.session_start.is_some() || self.sent > 0 {
+                info!("break detected ({idle_secs}s idle): session reset");
             }
+            self.session_start = None;
             self.sent = 0;
+            return Observation {
+                on_break: true,
+                used_secs: 0,
+                due: 0,
+                next_nudge_secs: None,
+            };
+        }
+        // The computer is in use. The session began at the last moment of input.
+        if self.session_start.is_none() {
+            self.session_start = Some(now - idle);
+        }
+        let start = self.session_start.expect("set above");
+        let used_secs = now.saturating_duration_since(start).as_secs();
+        let (due, next_nudge_secs) = if used_secs < self.active_secs {
+            (0, Some(self.active_secs - used_secs))
+        } else {
+            let over = used_secs - self.active_secs;
+            (
+                1 + over / self.repeat_secs,
+                Some(self.repeat_secs - over % self.repeat_secs),
+            )
+        };
+        Observation {
+            on_break: false,
+            used_secs,
+            due,
+            next_nudge_secs,
+        }
+    }
+
+    /// Feed the current idle time; return at most one due nudge.
+    pub fn poll(&mut self, idle: Duration, now: Instant) -> Vec<u64> {
+        let obs = self.observe(idle, now);
+        if obs.on_break || obs.due <= self.sent {
             return Vec::new();
         }
-        let due = 1 + (idle_secs - self.idle_secs) / self.repeat_secs;
-        let mut out = Vec::new();
-        while self.sent < due {
-            self.sent += 1;
-            out.push(idle_secs / 60);
-        }
-        out
+        // Send one nudge per poll and skip any backlog instead of firing a burst
+        // (e.g. when the daemon starts mid-session).
+        self.sent = obs.due;
+        vec![obs.used_secs / 60]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    fn secs(minutes: u64) -> Duration {
-        Duration::from_secs(minutes * 60)
+    fn minutes(m: u64) -> Duration {
+        Duration::from_secs(m * 60)
     }
 
     #[test]
-    fn first_nudge_at_threshold() {
-        let mut s = PollState::new(30, 5);
-        assert!(s.poll(secs(29)).is_empty());
-        assert_eq!(s.poll(secs(30)), vec![30]);
-        // Still inside the repeat window: nothing new.
-        assert!(s.poll(secs(34)).is_empty());
-        assert_eq!(s.poll(secs(35)), vec![35]);
-        assert!(s.poll(secs(39)).is_empty());
-        assert_eq!(s.poll(secs(40)), vec![40]);
+    fn nudge_after_30min_of_use() {
+        let t0 = Instant::now();
+        let mut s = UsageState::new(30, 5, 120);
+        assert!(s.poll(Duration::from_secs(3), t0).is_empty());
+        assert!(s.poll(Duration::from_secs(3), t0 + minutes(29)).is_empty());
+        assert_eq!(s.poll(Duration::from_secs(3), t0 + minutes(30)), vec![30]);
     }
 
     #[test]
-    fn activity_resets_the_cycle() {
-        let mut s = PollState::new(30, 5);
-        assert_eq!(s.poll(secs(30)), vec![30]);
-        assert_eq!(s.poll(secs(35)), vec![35]);
-        // User moves: idle drops below threshold.
-        assert!(s.poll(secs(2)).is_empty());
-        // A fresh sit nudges again at the threshold.
-        assert_eq!(s.poll(secs(30)), vec![30]);
+    fn keeps_nudging_while_still_using() {
+        let t0 = Instant::now();
+        let mut s = UsageState::new(30, 5, 120);
+        let _ = s.poll(Duration::from_secs(3), t0);
+        assert_eq!(s.poll(Duration::from_secs(3), t0 + minutes(30)), vec![30]);
+        assert!(s.poll(Duration::from_secs(3), t0 + minutes(34)).is_empty());
+        assert_eq!(s.poll(Duration::from_secs(3), t0 + minutes(35)), vec![35]);
     }
 
     #[test]
-    fn jump_ahead_emits_each_due_nudge() {
-        let mut s = PollState::new(30, 5);
-        // First poll happens after 47 idle minutes (e.g. daemon just started).
-        assert_eq!(s.poll(secs(47)), vec![47, 47, 47, 47]);
+    fn a_break_resets_the_timer() {
+        let t0 = Instant::now();
+        let mut s = UsageState::new(30, 5, 120);
+        let _ = s.poll(Duration::from_secs(3), t0);
+        assert_eq!(s.poll(Duration::from_secs(3), t0 + minutes(30)), vec![30]);
+        // Idle long enough to count as a break.
+        assert!(s.poll(Duration::from_secs(200), t0 + minutes(31)).is_empty());
+        // Back at the computer: a fresh 30-minute session.
+        assert!(s.poll(Duration::from_secs(2), t0 + minutes(32)).is_empty());
+        assert_eq!(s.poll(Duration::from_secs(2), t0 + minutes(62)), vec![30]);
     }
 }
+
 
