@@ -13,6 +13,7 @@ pub struct Nudger {
     topic: String,
     token: Option<String>,
     message: String,
+    break_message: String,
     title: Option<String>,
     priority: Option<String>,
     quiet: Option<(u32, u32)>,
@@ -31,6 +32,7 @@ impl Nudger {
             topic: cfg.ntfy.topic.clone(),
             token: cfg.ntfy.token.clone(),
             message: cfg.ntfy.message.clone(),
+            break_message: cfg.behavior.break_message.clone(),
             title: cfg.ntfy.title.clone(),
             priority: cfg.ntfy.priority.clone(),
             quiet: cfg.quiet_window()?,
@@ -44,23 +46,29 @@ impl Nudger {
     }
 
     /// Send one nudge. Respects quiet hours. `minutes` is the continuous-use time
-    /// `{minutes}` placeholder and is a lower bound in event-driven mode.
+    /// substituted for the `{minutes}` placeholder.
     pub fn send(&self, minutes: u64) -> Result<()> {
-        self.send_inner(minutes, false)
+        let body = self.message.replace("{minutes}", &minutes.to_string());
+        self.post_body(body, false, &format!("{minutes} min in use"))
     }
 
     /// Send a nudge, ignoring quiet hours (used by `--test`).
     pub fn send_test(&self, minutes: u64) -> Result<()> {
-        self.send_inner(minutes, true)
+        let body = self.message.replace("{minutes}", &minutes.to_string());
+        self.post_body(body, true, &format!("{minutes} min in use (test)"))
     }
 
-    fn send_inner(&self, minutes: u64, force: bool) -> Result<()> {
+    /// Send the one-time "break complete" notification (respects quiet hours).
+    pub fn send_break(&self) -> Result<()> {
+        self.post_body(self.break_message.clone(), false, "break complete")
+    }
+
+    fn post_body(&self, body: String, force: bool, label: &str) -> Result<()> {
         if !force && self.is_quiet() {
-            info!("quiet hours: suppressing nudge ({minutes} min in use)");
+            info!("quiet hours: suppressing nudge ({label})");
             return Ok(());
         }
         let url = format!("{}/{}", self.server, self.topic);
-        let body = self.message.replace("{minutes}", &minutes.to_string());
         let mut req = self.client.post(&url).body(body);
         if let Some(title) = &self.title {
             req = req.header("Title", title);
@@ -74,13 +82,34 @@ impl Nudger {
         let resp = req.send().with_context(|| format!("POST {url} failed"))?;
         let status = resp.status();
         if status.is_success() {
-            info!("sent nudge ({minutes} min in use) -> {status}");
+            info!("sent nudge ({label}) -> {status}");
             Ok(())
         } else {
             let body = resp.text().unwrap_or_default();
             warn!("ntfy rejected nudge: {status} {body}");
             anyhow::bail!("ntfy responded {status}");
         }
+    }
+}
+
+/// Fires once when a break begins, i.e. when the user first goes idle for the
+/// configured break threshold. Ignores an already-idle start (no stale alert).
+#[derive(Default)]
+pub struct BreakDetector {
+    prev: Option<bool>,
+}
+
+impl BreakDetector {
+    pub fn new() -> Self {
+        Self { prev: None }
+    }
+
+    /// Feed whether the user is currently on a break; returns true exactly once
+    /// per break (on the transition into it).
+    pub fn update(&mut self, on_break: bool) -> bool {
+        let started = self.prev == Some(false) && on_break;
+        self.prev = Some(on_break);
+        started
     }
 }
 
@@ -211,6 +240,26 @@ mod tests {
         // Back at the computer: a fresh 30-minute session.
         assert!(s.poll(Duration::from_secs(2), t0 + minutes(32)).is_empty());
         assert_eq!(s.poll(Duration::from_secs(2), t0 + minutes(62)), vec![30]);
+    }
+
+    #[test]
+    fn break_fires_once_on_transition() {
+        let mut d = BreakDetector::new();
+        assert!(!d.update(false));
+        assert!(d.update(true)); // first time idle crosses the threshold
+        assert!(!d.update(true)); // still on break
+        assert!(!d.update(false)); // back using
+        assert!(d.update(true)); // next break fires again
+    }
+
+    #[test]
+    fn break_ignores_stale_start() {
+        let mut d = BreakDetector::new();
+        // Daemon starts while already idle: no stale "break complete".
+        assert!(!d.update(true));
+        assert!(!d.update(true));
+        assert!(!d.update(false));
+        assert!(d.update(true));
     }
 }
 

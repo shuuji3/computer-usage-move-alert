@@ -40,6 +40,8 @@ pub struct Behavior {
     pub repeat_minutes: u64,
     /// Idle seconds that count as a real break (resets the usage timer).
     pub break_seconds: u64,
+    /// Message sent once when a break has been completed.
+    pub break_message: String,
     /// Start of quiet hours (`HH:MM`, local time). Empty disables quiet hours.
     pub quiet_start: String,
     /// End of quiet hours (`HH:MM`, local time). Empty disables quiet hours.
@@ -68,6 +70,7 @@ impl Default for Behavior {
             active_minutes: 30,
             repeat_minutes: 5,
             break_seconds: 300,
+            break_message: "Break complete. You can use the computer again.".to_string(),
             quiet_start: String::new(),
             quiet_end: String::new(),
             poll_seconds: 30,

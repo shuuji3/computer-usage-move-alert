@@ -28,7 +28,7 @@ use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::{
 };
 
 use crate::config::{in_quiet_hours, Config};
-use crate::nudge::{Nudger, UsageState};
+use crate::nudge::{BreakDetector, Nudger, UsageState};
 
 /// Which backend drives the detection loop.
 pub enum Backend {
@@ -61,6 +61,8 @@ pub fn run_poll(cfg: &Config, nudger: &Nudger) -> ! {
         cfg.behavior.break_seconds,
     );
     let interval = Duration::from_secs(cfg.behavior.poll_seconds);
+    let break_secs = cfg.behavior.break_seconds;
+    let mut break_detector = BreakDetector::new();
     let mut warned = false;
     info!(
         "polling backend: nudge after {}m of use, repeat {}m, break at {}s idle, every {}s",
@@ -76,6 +78,12 @@ pub fn run_poll(cfg: &Config, nudger: &Nudger) -> ! {
                 if warned {
                     info!("idle source recovered");
                     warned = false;
+                }
+                let on_break = idle.as_secs() >= break_secs;
+                if break_detector.update(on_break) {
+                    if let Err(err) = nudger.send_break() {
+                        warn!("break notification failed: {err:#}");
+                    }
                 }
                 for minutes in state.poll(idle, Instant::now()) {
                     if let Err(err) = nudger.send(minutes) {
@@ -233,9 +241,12 @@ pub fn run_wayland(cfg: &Config, nudger: &Nudger) -> Result<()> {
                 sent = 0;
             }
             Ok(WlEvent::Break) => {
-                info!("break detected: session reset");
+                info!("break complete: session reset");
                 session_start = None;
                 sent = 0;
+                if let Err(err) = nudger.send_break() {
+                    warn!("break notification failed: {err:#}");
+                }
             }
             Ok(WlEvent::Failed(err)) => {
                 warn!("wayland backend failed: {err}");

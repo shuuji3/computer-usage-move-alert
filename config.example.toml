@@ -12,6 +12,7 @@ title = "Move alert"
 active_minutes = 30     # first nudge after this much continuous computer use
 repeat_minutes = 5      # re-nudge every this many minutes while still using it
 break_seconds = 300     # idle this long counts as a break and resets the timer
+break_message = "Break complete. You can use the computer again."  # sent once when a break completes
 quiet_start = ""        # optional "HH:MM", e.g. "23:00"
 quiet_end = ""          # optional "HH:MM", e.g. "07:00"
 poll_seconds = 30       # poll interval for the X11/GNOME backends
