@@ -65,6 +65,7 @@ title   = "Move alert"
 active_minutes = 30     # first nudge after this much continuous use
 repeat_minutes = 5      # re-nudge every this many minutes while still using it
 break_seconds = 300     # idle this long counts as a break and resets the timer
+break_message = "Break complete. You can use the computer again."  # sent once when a break completes
 quiet_start   = ""      # optional "HH:MM", e.g. "23:00"
 quiet_end     = ""      # optional "HH:MM", e.g. "07:00" (may wrap midnight)
 poll_seconds  = 30      # poll interval for X11/GNOME backends
@@ -121,6 +122,9 @@ systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_SESSI
 - Tracks **continuous use**, resets after `break_seconds` of no input.
 - First nudge at `active_minutes`; while still in use, repeat every
   `repeat_minutes` (e.g. 30, 35, 40 … minutes).
+- A **one-time "break complete" notification** (`break_message`) is sent when a
+  break ends — i.e. when idle reaches `break_seconds` — so you know you can get
+  back to the computer.
 - During quiet hours nudges are suppressed but the usage timer keeps running.
 - Nothing is written to disk while running; state is kept in memory.
 
