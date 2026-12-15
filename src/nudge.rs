@@ -134,16 +134,24 @@ pub struct UsageState {
     active_secs: u64,
     repeat_secs: u64,
     break_secs: u64,
+    /// Input within this many seconds counts as "actively using" for repeats.
+    active_window_secs: u64,
     session_start: Option<Instant>,
     sent: u64,
 }
 
 impl UsageState {
-    pub fn new(active_minutes: u64, repeat_minutes: u64, break_secs: u64) -> Self {
+    pub fn new(
+        active_minutes: u64,
+        repeat_minutes: u64,
+        break_secs: u64,
+        active_window_secs: u64,
+    ) -> Self {
         Self {
             active_secs: active_minutes * 60,
             repeat_secs: repeat_minutes * 60,
             break_secs,
+            active_window_secs,
             session_start: None,
             sent: 0,
         }
@@ -194,10 +202,17 @@ impl UsageState {
         if obs.on_break || obs.due <= self.sent {
             return Vec::new();
         }
-        // Send one nudge per poll and skip any backlog instead of firing a burst
-        // (e.g. when the daemon starts mid-session).
+        // The first nudge fires at the sitting limit regardless. Later repeats
+        // fire only while input is recent; sustained inactivity suppresses them.
+        let first = self.sent == 0;
+        let actively_using = idle.as_secs() <= self.active_window_secs;
+        // Send at most one nudge per poll and skip any backlog (no bursts).
         self.sent = obs.due;
-        vec![obs.used_secs / 60]
+        if first || actively_using {
+            vec![obs.used_secs / 60]
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -213,7 +228,7 @@ mod tests {
     #[test]
     fn nudge_after_30min_of_use() {
         let t0 = Instant::now();
-        let mut s = UsageState::new(30, 5, 120);
+        let mut s = UsageState::new(30, 5, 120, 30);
         assert!(s.poll(Duration::from_secs(3), t0).is_empty());
         assert!(s.poll(Duration::from_secs(3), t0 + minutes(29)).is_empty());
         assert_eq!(s.poll(Duration::from_secs(3), t0 + minutes(30)), vec![30]);
@@ -222,7 +237,7 @@ mod tests {
     #[test]
     fn keeps_nudging_while_still_using() {
         let t0 = Instant::now();
-        let mut s = UsageState::new(30, 5, 120);
+        let mut s = UsageState::new(30, 5, 120, 30);
         let _ = s.poll(Duration::from_secs(3), t0);
         assert_eq!(s.poll(Duration::from_secs(3), t0 + minutes(30)), vec![30]);
         assert!(s.poll(Duration::from_secs(3), t0 + minutes(34)).is_empty());
@@ -232,7 +247,7 @@ mod tests {
     #[test]
     fn a_break_resets_the_timer() {
         let t0 = Instant::now();
-        let mut s = UsageState::new(30, 5, 120);
+        let mut s = UsageState::new(30, 5, 120, 30);
         let _ = s.poll(Duration::from_secs(3), t0);
         assert_eq!(s.poll(Duration::from_secs(3), t0 + minutes(30)), vec![30]);
         // Idle long enough to count as a break.
@@ -260,6 +275,45 @@ mod tests {
         assert!(!d.update(true));
         assert!(!d.update(false));
         assert!(d.update(true));
+    }
+
+    #[test]
+    fn repeats_while_input_continues() {
+        let t0 = Instant::now();
+        let mut s = UsageState::new(20, 2, 300, 30);
+        let _ = s.poll(Duration::from_secs(3), t0);
+        assert_eq!(s.poll(Duration::from_secs(3), t0 + minutes(20)), vec![20]);
+        assert_eq!(s.poll(Duration::from_secs(3), t0 + minutes(22)), vec![22]);
+        assert_eq!(s.poll(Duration::from_secs(3), t0 + minutes(24)), vec![24]);
+    }
+
+    #[test]
+    fn stops_repeating_when_input_stops() {
+        let t0 = Instant::now();
+        let mut s = UsageState::new(20, 2, 300, 30);
+        let _ = s.poll(Duration::from_secs(3), t0);
+        assert_eq!(s.poll(Duration::from_secs(3), t0 + minutes(20)), vec![20]);
+        // Input has stopped (idle beyond the active window): no further nudges.
+        assert!(s.poll(Duration::from_secs(90), t0 + minutes(22)).is_empty());
+        assert!(s.poll(Duration::from_secs(150), t0 + minutes(24)).is_empty());
+    }
+
+    #[test]
+    fn first_nudge_fires_when_paused_below_break() {
+        let t0 = Instant::now();
+        let mut s = UsageState::new(20, 2, 300, 30);
+        let _ = s.poll(Duration::from_secs(3), t0);
+        // Sitting limit reached while briefly paused (idle < break): still notify once.
+        assert_eq!(s.poll(Duration::from_secs(120), t0 + minutes(20)), vec![20]);
+    }
+
+    #[test]
+    fn starts_while_away_does_not_count() {
+        let t0 = Instant::now();
+        let mut s = UsageState::new(20, 2, 300, 30);
+        // Daemon starts while already away (idle is a break): nothing to notify.
+        assert!(s.poll(Duration::from_secs(400), t0).is_empty());
+        assert!(s.poll(Duration::from_secs(430), t0 + Duration::from_secs(30)).is_empty());
     }
 }
 

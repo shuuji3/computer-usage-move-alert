@@ -59,6 +59,7 @@ pub fn run_poll(cfg: &Config, nudger: &Nudger) -> ! {
         cfg.behavior.active_minutes,
         cfg.behavior.repeat_minutes,
         cfg.behavior.break_seconds,
+        cfg.behavior.poll_seconds.clamp(15, 60),
     );
     let interval = Duration::from_secs(cfg.behavior.poll_seconds);
     let break_secs = cfg.behavior.break_seconds;
@@ -297,6 +298,7 @@ pub fn run_debug(cfg: &Config, window: u64) -> Result<()> {
                 cfg.behavior.active_minutes,
                 cfg.behavior.repeat_minutes,
                 cfg.behavior.break_seconds,
+                cfg.behavior.poll_seconds.clamp(15, 60),
             );
             let mut elapsed: u64 = 0;
             let mut prev: Option<u64> = None;
