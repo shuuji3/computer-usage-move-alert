@@ -6,8 +6,14 @@ use, pushes a "move!" notification to a self-hosted
 [ntfy](https://ntfy.sh) topic. It keeps nudging on an interval while you keep
 using the computer, and resets when you take a real break.
 
-The notification path is `daemon → ntfy → Android → Garmin watch` (the phone's
+The notification path is daemon → ntfy → Android → Garmin watch (the phone's
 notification mirroring handles the last hop).
+
+> [!WARNING]
+> **Only the X11 backend has been runtime-tested yet.** The GNOME-Wayland (Mutter
+> `IdleMonitor`) and KDE-Wayland (`ext-idle-notify-v1`) paths are implemented and
+> compile, but have not been tested on a real Wayland/compositor session.
+> Treat the non-X11 paths as unverified until tested on the target desktop.
 
 ## What it measures
 
@@ -34,8 +40,8 @@ Two backends, chosen automatically at startup:
 | KDE Plasma on Wayland | `ext-idle-notify-v1` (KWin has no D-Bus idle counter) |
 
 No root, no `input`-group membership, no raw `/dev/input`. Every backend talks
-to the already-running desktop/compositor as your user, so this also works after
-moving to Kubuntu/Wayland.
+to the already-running desktop/compositor as your user. The Wayland paths are
+designed for a Kubuntu/Wayland move but are untested (see the warning above).
 
 ## Build & install
 
