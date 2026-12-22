@@ -43,6 +43,24 @@ No root, no `input`-group membership, no raw `/dev/input`. Every backend talks
 to the already-running desktop/compositor as your user. The Wayland paths are
 designed for a Kubuntu/Wayland move but are untested (see the warning above).
 
+## Notification channels
+
+Delivery is pluggable: each channel implements one trait and every enabled
+channel gets every alert.
+
+| Channel | Transport | Needs |
+|---|---|---|
+| `ntfy` | HTTP POST to an ntfy topic | an ntfy server + topic (and token, if private) |
+| `desktop` | `org.freedesktop.Notifications` over the session D-Bus | a session bus and a notification daemon (GNOME, KDE, Xfce, dunst, mako, …) |
+
+`desktop` talks D-Bus directly through `notify-rust`, so **`notify-send` does not
+need to be installed**. It inherits the ntfy title/body/priority by default;
+`[desktop].title` and `[desktop].message` override the text, `urgency` overrides
+the priority mapping, and `timeout_ms`/`icon`/`app_name` tune the bubble.
+
+A failing channel logs a warning (`desktop: ...`, `ntfy: ...`) and the other
+channels still deliver. Quiet hours apply to all channels; `--test` ignores them.
+
 ## Build & install
 
 ```sh
@@ -59,6 +77,9 @@ Copy `config.example.toml` to
 `~/.config/computer-usage-move-alert/config.toml` and edit:
 
 ```toml
+[channels]
+enabled = ["ntfy"]      # ntfy | desktop
+
 [ntfy]
 server  = "https://ntfy.shuuji3.xyz"
 topic   = "move-alert"
@@ -75,6 +96,15 @@ break_message = "Break complete. You can use the computer again."  # sent once w
 quiet_start   = ""      # optional "HH:MM", e.g. "23:00"
 quiet_end     = ""      # optional "HH:MM", e.g. "07:00" (may wrap midnight)
 poll_seconds  = 30      # poll interval for X11/GNOME backends
+
+# native Linux desktop notifications (only used when "desktop" is enabled)
+[desktop]
+# app_name   = "computer-usage-move-alert"
+# icon       = ""
+# urgency    = "normal" # low | normal | critical; defaults to the ntfy priority
+# timeout_ms = 10000
+# title      = ""       # defaults to ntfy.title
+# message    = ""       # defaults to ntfy.message
 ```
 
 Environment overrides (handy for secrets):

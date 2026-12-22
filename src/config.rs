@@ -10,8 +10,37 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
+    pub channels: Channels,
     pub ntfy: Ntfy,
+    pub desktop: Desktop,
     pub behavior: Behavior,
+}
+
+/// Names of the channels the binary knows how to build.
+pub const CHANNEL_NAMES: [&str; 2] = ["ntfy", "desktop"];
+
+/// Which notification channels are active, in fan-out order.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Channels {
+    pub enabled: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Desktop {
+    /// Application name shown by the notification daemon.
+    pub app_name: String,
+    /// Optional icon name or path.
+    pub icon: Option<String>,
+    /// Explicit urgency (`low`/`normal`/`critical`); overrides the ntfy priority.
+    pub urgency: Option<String>,
+    /// Bubble timeout in milliseconds.
+    pub timeout_ms: u32,
+    /// Notification title; defaults to `ntfy.title`.
+    pub title: Option<String>,
+    /// Notification body; defaults to `ntfy.message`.
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -48,6 +77,27 @@ pub struct Behavior {
     pub quiet_end: String,
     /// Poll interval in seconds for the X11/GNOME backends.
     pub poll_seconds: u64,
+}
+
+impl Default for Channels {
+    fn default() -> Self {
+        Self {
+            enabled: vec!["ntfy".to_string()],
+        }
+    }
+}
+
+impl Default for Desktop {
+    fn default() -> Self {
+        Self {
+            app_name: "computer-usage-move-alert".to_string(),
+            icon: None,
+            urgency: None,
+            timeout_ms: 10_000,
+            title: None,
+            message: None,
+        }
+    }
 }
 
 impl Default for Ntfy {
@@ -113,11 +163,24 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.ntfy.topic.trim().is_empty() {
-            bail!("ntfy.topic is empty");
+        if self.channels.enabled.is_empty() {
+            bail!("channels.enabled is empty; list at least one channel");
         }
-        if self.ntfy.server.trim().is_empty() {
-            bail!("ntfy.server is empty");
+        for name in &self.channels.enabled {
+            if !CHANNEL_NAMES.contains(&name.as_str()) {
+                bail!(
+                    "unknown channel {name:?}; valid channels: {}",
+                    CHANNEL_NAMES.join(", ")
+                );
+            }
+        }
+        if self.ntfy_enabled() {
+            if self.ntfy.topic.trim().is_empty() {
+                bail!("ntfy.topic is empty");
+            }
+            if self.ntfy.server.trim().is_empty() {
+                bail!("ntfy.server is empty");
+            }
         }
         if self.behavior.active_minutes == 0 {
             bail!("behavior.active_minutes must be greater than 0");
@@ -134,6 +197,11 @@ impl Config {
         // Validate quiet-hour strings now so we fail fast, not at 3am.
         self.quiet_window()?;
         Ok(())
+    }
+
+    /// Whether the ntfy channel is in the enabled list.
+    pub fn ntfy_enabled(&self) -> bool {
+        self.channels.enabled.iter().any(|name| name == "ntfy")
     }
 
     /// Return the quiet window as `(start, end)` minutes-of-day, if configured.
@@ -231,6 +299,57 @@ mod tests {
     #[test]
     fn equal_bounds_means_disabled() {
         assert!(!window_contains(Some((m(6, 0), m(6, 0))), m(6, 0)));
+    }
+
+    #[test]
+    fn channels_default_is_ntfy_only() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.channels.enabled, vec!["ntfy".to_string()]);
+    }
+
+    #[test]
+    fn channels_parse_enabled_list() {
+        let cfg: Config = toml::from_str("[channels]\nenabled = [\"ntfy\", \"desktop\"]\n").unwrap();
+        assert_eq!(
+            cfg.channels.enabled,
+            vec!["ntfy".to_string(), "desktop".to_string()]
+        );
+    }
+
+    #[test]
+    fn unknown_channel_name_is_rejected() {
+        let cfg: Config = toml::from_str("[channels]\nenabled = [\"ntfy\", \"pager\"]\n").unwrap();
+        let err = cfg.validate().unwrap_err().to_string();
+        assert!(err.contains("pager"), "{err}");
+        assert!(err.contains("ntfy, desktop"), "{err}");
+    }
+
+    #[test]
+    fn empty_channel_list_is_rejected() {
+        let cfg: Config = toml::from_str("[channels]\nenabled = []\n").unwrap();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn desktop_only_config_needs_no_ntfy_values() {
+        let cfg: Config = toml::from_str("[channels]\nenabled = [\"desktop\"]\n").unwrap();
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn ntfy_enabled_still_requires_topic() {
+        let mut cfg: Config = toml::from_str("").unwrap();
+        cfg.ntfy.topic = String::new();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn desktop_defaults() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.desktop.app_name, "computer-usage-move-alert");
+        assert_eq!(cfg.desktop.timeout_ms, 10_000);
+        assert!(cfg.desktop.title.is_none());
+        assert!(cfg.desktop.message.is_none());
     }
 
     #[test]

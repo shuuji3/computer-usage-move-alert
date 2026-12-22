@@ -28,7 +28,8 @@ use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::{
 };
 
 use crate::config::{in_quiet_hours, Config};
-use crate::nudge::{BreakDetector, Nudger, UsageState};
+use crate::channels::Notifier;
+use crate::nudge::{BreakDetector, UsageState};
 
 /// Which backend drives the detection loop.
 pub enum Backend {
@@ -54,7 +55,7 @@ pub fn detect_backend() -> Backend {
 }
 
 /// Poll the system idle time and nudge while the computer stays in use.
-pub fn run_poll(cfg: &Config, nudger: &Nudger) -> ! {
+pub fn run_poll(cfg: &Config, notifier: &Notifier) -> ! {
     let mut state = UsageState::new(
         cfg.behavior.active_minutes,
         cfg.behavior.repeat_minutes,
@@ -82,14 +83,10 @@ pub fn run_poll(cfg: &Config, nudger: &Nudger) -> ! {
                 }
                 let on_break = idle.as_secs() >= break_secs;
                 if break_detector.update(on_break) {
-                    if let Err(err) = nudger.send_break() {
-                        warn!("break notification failed: {err:#}");
-                    }
+                    notifier.send_break();
                 }
                 for minutes in state.poll(idle, Instant::now()) {
-                    if let Err(err) = nudger.send(minutes) {
-                        warn!("nudge failed: {err:#}");
-                    }
+                    notifier.send_nudge(minutes);
                 }
             }
             Err(err) => {
@@ -216,7 +213,7 @@ fn wayland_worker(break_secs: u64, tx: mpsc::Sender<WlEvent>) -> Result<()> {
 
 /// Track continuous use on Wayland: `ext-idle-notify` reports breaks and
 /// returns, and a periodic tick advances the usage timer.
-pub fn run_wayland(cfg: &Config, nudger: &Nudger) -> Result<()> {
+pub fn run_wayland(cfg: &Config, notifier: &Notifier) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let break_secs = cfg.behavior.break_seconds;
     std::thread::spawn(move || {
@@ -245,9 +242,7 @@ pub fn run_wayland(cfg: &Config, nudger: &Nudger) -> Result<()> {
                 info!("break complete: session reset");
                 session_start = None;
                 sent = 0;
-                if let Err(err) = nudger.send_break() {
-                    warn!("break notification failed: {err:#}");
-                }
+                notifier.send_break();
             }
             Ok(WlEvent::Failed(err)) => {
                 warn!("wayland backend failed: {err}");
@@ -264,9 +259,7 @@ pub fn run_wayland(cfg: &Config, nudger: &Nudger) -> Result<()> {
                 if due > sent {
                     // At most one nudge per tick; skip any backlog.
                     sent = due;
-                    if let Err(err) = nudger.send(used_secs / 60) {
-                        warn!("nudge failed: {err:#}");
-                    }
+                    notifier.send_nudge(used_secs / 60);
                 }
             }
         }

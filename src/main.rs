@@ -2,6 +2,7 @@
 //! idle (i.e. no keyboard/mouse input, so I am probably sitting) for too long.
 
 mod activity;
+mod channels;
 mod config;
 mod nudge;
 
@@ -9,14 +10,14 @@ use anyhow::Result;
 use log::info;
 
 use crate::activity::{detect_backend, run_debug, run_poll, run_wayland, Backend};
+use crate::channels::Notifier;
 use crate::config::Config;
-use crate::nudge::Nudger;
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let cfg = Config::load()?;
-    let nudger = Nudger::new(&cfg)?;
+    let notifier = Notifier::from_config(&cfg)?;
     let args: Vec<String> = std::env::args().collect();
 
     if let Some(arg) = args.iter().find(|a| *a == "--debug" || a.starts_with("--debug=")) {
@@ -29,7 +30,7 @@ fn main() -> Result<()> {
 
     if args.iter().any(|arg| arg == "--test") {
         info!("sending test nudge");
-        nudger.send_test(cfg.behavior.active_minutes)?;
+        notifier.send_test(cfg.behavior.active_minutes)?;
         return Ok(());
     }
 
@@ -42,16 +43,15 @@ fn main() -> Result<()> {
     }
 
     info!(
-        "starting: server={} topic={} active={}m repeat={}m break={}s",
-        cfg.ntfy.server,
-        cfg.ntfy.topic,
+        "starting: channels={} active={}m repeat={}m break={}s",
+        notifier.enabled_names(),
         cfg.behavior.active_minutes,
         cfg.behavior.repeat_minutes,
         cfg.behavior.break_seconds
     );
 
     match detect_backend() {
-        Backend::Poll => run_poll(&cfg, &nudger),
-        Backend::Wayland => run_wayland(&cfg, &nudger),
+        Backend::Poll => run_poll(&cfg, &notifier),
+        Backend::Wayland => run_wayland(&cfg, &notifier),
     }
 }
